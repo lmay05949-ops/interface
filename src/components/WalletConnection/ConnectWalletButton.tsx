@@ -3,13 +3,16 @@ import { Trans } from '@lingui/macro';
 import { Button } from '@mui/material';
 import { ConnectKitButton } from 'connectkit';
 import { useEffect, useRef, useState } from 'react';
+import { useModalContext } from 'src/hooks/useModal';
 import { useRootStore } from 'src/store/root';
 import { AUTH } from 'src/utils/events';
+import { useConnect } from 'wagmi';
 import { useShallow } from 'zustand/shallow';
 
 import { AvatarSize } from '../Avatar';
 import { CompactMode } from '../CompactableTypography';
 import { UserDisplay } from '../UserDisplay';
+import { connectionWasCancelled, resolveDirectWalletEntry } from './directWalletEntry';
 
 export interface ConnectWalletProps {
   funnel?: string;
@@ -23,6 +26,13 @@ export const ConnectWalletButton: React.FC<ConnectWalletProps> = ({ funnel, onCl
   const [trackEvent, walletType, account] = useRootStore(
     useShallow((store) => [store.trackEvent, store.walletType, store.account])
   );
+
+  const { connectors, connectAsync } = useConnect();
+  const { openReadMode } = useModalContext();
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [entryMode, setEntryMode] = useState<'connect' | 'watch' | 'retry'>('connect');
+  const [notice, setNotice] = useState('');
 
   // Track connection attempt duration
   const [connectionStartTime, setConnectionStartTime] = useState<number | null>(null);
@@ -104,7 +114,11 @@ export const ConnectWalletButton: React.FC<ConnectWalletProps> = ({ funnel, onCl
           return (
             <Button
               variant="outlined"
-              onClick={() => {
+              disabled={busy || isConnecting}
+              title={notice || undefined}
+              aria-label={notice || undefined}
+              onClick={async () => {
+                if (pending.current) return;
                 // Track initial button click
                 trackEvent(AUTH.CONNECT_WALLET, {
                   funnel,
@@ -113,7 +127,48 @@ export const ConnectWalletButton: React.FC<ConnectWalletProps> = ({ funnel, onCl
                 });
 
                 onClick && onClick();
-                show && show();
+                if (isConnected) {
+                  show && show();
+                  return;
+                }
+
+                pending.current = true;
+                setBusy(true);
+                setNotice('');
+                setEntryMode('connect');
+                try {
+                  const entry = await resolveDirectWalletEntry(connectors);
+                  if (entry.kind === 'watch') {
+                    // On mobile browsers without an injected provider, use the
+                    // existing explicitly read-only Watch Wallet modal.
+                    setEntryMode('watch');
+                    setNotice(
+                      'No injected wallet detected. View a public account in read-only mode.'
+                    );
+                    openReadMode();
+                  } else if (entry.kind === 'choose') {
+                    // Existing picker only: never silently choose between wallets.
+                    if (show) show();
+                    else {
+                      setEntryMode('retry');
+                      setNotice('Multiple wallet providers detected. Reopen the wallet picker.');
+                    }
+                  } else {
+                    // This request follows the user's button click; wallet consent
+                    // is required. A cancelled request is never retried automatically.
+                    await connectAsync({ connector: entry.connector });
+                  }
+                } catch (error) {
+                  setEntryMode('retry');
+                  setNotice(
+                    connectionWasCancelled(error)
+                      ? 'Wallet connection cancelled. Tap to retry.'
+                      : 'Wallet connection unavailable. Tap to retry or use Watch Wallet.'
+                  );
+                } finally {
+                  pending.current = false;
+                  setBusy(false);
+                }
               }}
             >
               {isConnected ? (
@@ -125,6 +180,10 @@ export const ConnectWalletButton: React.FC<ConnectWalletProps> = ({ funnel, onCl
                     domainCompactMode: compact ? CompactMode.SM : undefined,
                   }}
                 />
+              ) : entryMode === 'watch' ? (
+                <Trans>Watch Wallet</Trans>
+              ) : entryMode === 'retry' ? (
+                <Trans>Retry</Trans>
               ) : compact ? (
                 <Trans>Connect</Trans>
               ) : (

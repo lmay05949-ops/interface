@@ -1,5 +1,3 @@
-import { Emitter } from '@wagmi/core/internal';
-import { getDefaultConfig } from 'connectkit';
 import {
   ENABLE_TESTNET,
   FORK_BASE_CHAIN_ID,
@@ -10,7 +8,7 @@ import {
 } from 'src/utils/marketsAndNetworksConfig';
 import { type Chain } from 'viem';
 import { createConfig, CreateConfigParameters, http } from 'wagmi';
-import { injected, safe } from 'wagmi/connectors';
+import { injected } from 'wagmi/connectors';
 
 import { prodNetworkConfig, testnetConfig } from './networksConfig';
 
@@ -44,21 +42,13 @@ if (FORK_ENABLED) {
   prodChains = [forkChain, ...prodChains];
 }
 
-const defaultConfig = {
-  walletConnectProjectId: process.env.NEXT_PUBLIC_WALLET_CONNECT_PROJECT_ID as string,
-  appName: 'Aave',
-  appDescription: 'Non-custodial liquidity protocol',
-  appUrl: 'https://app.aave.com',
-  appIcon: 'https://avatars.githubusercontent.com/u/47617460?s=200&v=4',
-};
-
-const cypressConfig = createConfig(
-  getDefaultConfig({
-    chains: [forkChain],
-    connectors: [injected()],
-    ...defaultConfig,
-  })
-);
+// AvAA uses direct injected EIP-1193 wallets only. The original Aave Account
+// popup and WalletConnect connectors are not provisioned for this deployment.
+const cypressConfig = createConfig({
+  chains: [forkChain],
+  connectors: [injected()],
+  transports: { [forkChain.id]: http(FORK_RPC_URL) },
+});
 
 const getTransport = (chainId: number) => {
   return networkConfigs[chainId]?.publicJsonRPCUrl[0];
@@ -67,50 +57,13 @@ const getTransport = (chainId: number) => {
 const buildTransports = (chains: CreateConfigParameters['chains']) =>
   Object.fromEntries(chains.map((chain) => [chain.id, http(getTransport(chain.id))]));
 
-const prodCkConfig = getDefaultConfig({
-  chains: ENABLE_TESTNET ? testnetChains : prodChains,
-  transports: ENABLE_TESTNET ? undefined : buildTransports(prodChains),
-  ...defaultConfig,
-});
-
-const aaveConnectorId = 'aaveAccountProvider';
-
-const connectorConfig = {
-  chains: prodCkConfig.chains,
-  emitter: new Emitter(''),
-};
-
-const connectors = prodCkConfig.connectors
-  ?.map((connector) => {
-    // initialize the connector with the emitter so we can access the id
-    const c = connector(connectorConfig);
-    if (c.id === 'safe') {
-      return safe({
-        allowedDomains: [/gnosis-safe.io$/, /app.safe.global$/, /chamberfi.com$/],
-      });
-    } else {
-      return connector;
-    }
-  })
-  .sort((a, b) => {
-    // sort connectors so the aave account connector is last
-    // fixes slow wallet connections when running in the Safe UI
-    if (a(connectorConfig).id === aaveConnectorId) {
-      return 1;
-    }
-    if (b(connectorConfig).id === aaveConnectorId) {
-      return -1;
-    }
-    return 0;
-  });
+const chains = ENABLE_TESTNET ? testnetChains : prodChains;
 
 const prodConfig = createConfig({
-  ...prodCkConfig,
-  connectors,
-  // Next.js SSR mode: run wagmi's reconnect once on mount (guarded) instead of
-  // on every render. Without this, WagmiProvider re-fires reconnect() on each
-  // render, ping-ponging account status and re-rendering the tree on navigation.
-  // Auto-reconnect for returning wallets is preserved.
+  chains,
+  transports: buildTransports(chains),
+  connectors: [injected()],
+  // Keep wagmi's normal EIP-6963 provider discovery and guarded SSR reconnect.
   ssr: true,
 });
 
